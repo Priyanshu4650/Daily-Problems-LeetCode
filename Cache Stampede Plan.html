@@ -1,0 +1,537 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Cache Stampede Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (~760px) with wide tables allowed to scroll; decisions are the only boxed elements. */
+:root {
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --fg: #16202c;
+  --muted: #5b6676;
+  --line: #dde2ea;
+  --accent: #2148b8;
+  --accent-soft: #e6ecfb;
+  --fresh: #1f7a4d;
+  --fresh-soft: #e3f3ea;
+  --stale: #a45f00;
+  --stale-soft: #fbefdc;
+  --expired: #b42318;
+  --expired-soft: #fbe5e3;
+  --font-display: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f141b; --surface: #161d27; --fg: #e4e9f0; --muted: #98a3b3; --line: #2a3442;
+    --accent: #8aa8ff; --accent-soft: #1d2a4a;
+    --fresh: #5cc98f; --fresh-soft: #15301f; --stale: #f0b35a; --stale-soft: #3a2a12;
+    --expired: #f2877d; --expired-soft: #3d1a17; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f141b; --surface: #161d27; --fg: #e4e9f0; --muted: #98a3b3; --line: #2a3442;
+  --accent: #8aa8ff; --accent-soft: #1d2a4a;
+  --fresh: #5cc98f; --fresh-soft: #15301f; --stale: #f0b35a; --stale-soft: #3a2a12;
+  --expired: #f2877d; --expired-soft: #3d1a17; color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 15px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 80px;
+}
+main { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.4rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+ul, ol { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; max-width: 68ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.eyebrow { font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.lede { font-size: 1.08rem; color: var(--muted); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 0.85rem; color: var(--muted); }
+header { display: flex; flex-direction: column; gap: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.stat { border-top: 2px solid var(--fg); padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.stat b { font-family: var(--font-display); font-size: 1.7rem; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--muted); }
+
+/* age band */
+.band { display: grid; grid-template-columns: 2fr 3fr 2fr; border-radius: 8px; overflow: hidden; font-size: 0.85rem; }
+.band div { padding: 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.band .f { background: var(--fresh-soft); color: var(--fresh); }
+.band .s { background: var(--stale-soft); color: var(--stale); }
+.band .e { background: var(--expired-soft); color: var(--expired); }
+.band b { font-size: 0.95rem; }
+.band span { color: var(--fg); }
+.ticks { display: grid; grid-template-columns: 2fr 3fr 2fr; font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.ticks span:nth-child(2) { border-left: 1px solid var(--muted); padding-left: 6px; }
+.ticks span:nth-child(3) { border-left: 1px solid var(--muted); padding-left: 6px; }
+@media (max-width: 560px) {
+  .band, .ticks { grid-template-columns: 1fr; }
+  .ticks { display: none; }
+}
+
+.flow { counter-reset: step; list-style: none; padding: 0; gap: 10px; }
+.flow li { counter-increment: step; display: grid; grid-template-columns: 28px 1fr; gap: 10px; }
+.flow li::before { content: counter(step); font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent); border: 1px solid var(--accent); border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; margin-top: 2px; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.repo { font-family: var(--font-mono); font-size: 0.8rem; white-space: nowrap; }
+.wide table { min-width: 900px; }
+.mid table { min-width: 640px; }
+
+.pill { display: inline-block; font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.pill.crit { background: var(--expired-soft); color: var(--expired); }
+.pill.high { background: var(--stale-soft); color: var(--stale); }
+.pill.med { background: var(--accent-soft); color: var(--accent); }
+.pill.ok { background: var(--fresh-soft); color: var(--fresh); }
+
+/* decisions */
+.decision { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.decision header { flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.decision .label { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); }
+.status { font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.status.proposed { background: var(--accent-soft); color: var(--accent); }
+.status.open { background: var(--stale-soft); color: var(--stale); }
+.decision .why { font-size: 0.9rem; color: var(--muted); }
+.review { border-top: 1px dashed var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices button, .save {
+  font: inherit; font-size: 0.85rem; padding: 6px 12px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+}
+.choices button[aria-pressed="true"][data-v="agree"] { background: var(--fresh-soft); border-color: var(--fresh); color: var(--fresh); }
+.choices button[aria-pressed="true"][data-v="disagree"] { background: var(--expired-soft); border-color: var(--expired); color: var(--expired); }
+.choices button[aria-pressed="true"][data-v="discuss"] { background: var(--stale-soft); border-color: var(--stale); color: var(--stale); }
+.save { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
+.save:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+textarea { font: inherit; font-size: 0.88rem; width: 100%; box-sizing: border-box; min-height: 60px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.saved { font-size: 0.8rem; color: var(--muted); }
+.tally { font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.voters { list-style: none; padding: 0; gap: 8px; }
+.voters li { display: grid; grid-template-columns: 24px 1fr; gap: 8px; font-size: 0.86rem; align-items: start; }
+.voters img { width: 24px; height: 24px; border-radius: 50%; }
+.voters .who { font-weight: 600; }
+.voters .v-agree { color: var(--fresh); } .voters .v-disagree { color: var(--expired); } .voters .v-discuss { color: var(--stale); }
+.voters .note { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice { font-size: 0.86rem; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--fg); }
+.ttl-grid td:nth-child(3), .ttl-grid td:nth-child(4) { font-family: var(--font-mono); color: var(--muted); }
+.keyline { font-family: var(--font-mono); font-size: 0.82rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">Infinity backend · caching proposal · 2 Nov 2026</div>
+    <h1>Stop cache stampedes with soft and hard TTLs</h1>
+    <p class="lede">When a cached entry expires, every request for it currently recomputes from Snowflake at the same time. This plan makes one request compute while the others reuse its result, across every worker and pod, and makes the cache rules the same in every service. Please read it and record your view on each decision in section 3.</p>
+    <div class="meta"><span>Scope: 13 active repos in the workspace <code>REPOS</code> list</span><span>Status: for team review</span></div>
+    <div class="stats">
+      <div class="stat"><b>9</b><span>separate SWR implementations today</span></div>
+      <div class="stat"><b>1</b><span>of them (mbv) stops duplicate computes across pods</span></div>
+      <div class="stat"><b>125+</b><span>cached routes where every caller recomputes on a miss</span></div>
+      <div class="stat"><b>145k</b><span>keys evicted on the worst day in QA Redis, which is full every day</span></div>
+    </div>
+  </header>
+
+  <section id="how">
+    <div class="eyebrow">1 · How it works</div>
+    <h2>Every entry is in one of three age bands</h2>
+    <p>Each cached value is stored with the time its computation started. A request compares the entry's age with two limits, the soft TTL and the hard TTL, and the band decides what happens.</p>
+    <div class="band" role="img" aria-label="Fresh until soft TTL, stale between soft and hard TTL, expired after hard TTL">
+      <div class="f"><b>Fresh</b><span>Serve from cache. No work.</span></div>
+      <div class="s"><b>Stale</b><span>Serve the cached value now. One background refresh updates it.</span></div>
+      <div class="e"><b>Expired or missing</b><span>One request computes, the others wait for its result. If the wait times out or the compute fails, return an error. Data older than the hard TTL is never served.</span></div>
+    </div>
+    <div class="ticks"><span>age 0</span><span>soft TTL</span><span>hard TTL</span></div>
+    <p>An entry also counts as expired if it was computed before the latest data load, so users never see pre-load numbers once a load has landed.</p>
+
+    <h3>What happens when 10 identical requests arrive together</h3>
+    <ol class="flow">
+      <li><span>Each request builds the same key from the route, its parameters and its data scope (the Snowflake role, or the allowed business areas).</span></li>
+      <li><span>Inside one worker process, the first request starts a compute task and the others attach to the same task. A client that disconnects stops waiting, but the compute still finishes and fills the cache.</span></li>
+      <li><span>Before computing, the task takes a Redis lock (<code>SET NX</code> with an expiry). Workers on other pods find the lock held, then poll Redis every 0.5 s for the new value instead of computing.</span></li>
+      <li><span>The holder stores the result and releases the lock. If the holder crashes, the lock expires and a waiting request takes over.</span></li>
+      <li><span>Result: <b>one Snowflake query</b>, whatever the number of workers and pods.</span></li>
+    </ol>
+
+    <h3>Cache key format</h3>
+    <div class="keyline">{service}:swr:v{n}:{namespace}:{scope}:{sha256(sorted JSON of params)}</div>
+    <p>The scope is required. <code>role=&lt;ROLE&gt;</code> applies where Snowflake row-access policies filter rows (mbv, marketplace, SCM). <code>ba=&lt;sorted business areas&gt;</code> applies where the app filters (pbv, currency, bbv, risk-engine). <code>global</code> is for reference data. The role is always resolved on the server, never taken from the request. A decorator with the wrong scope fails when the service starts.</p>
+  </section>
+
+  <section id="design">
+    <div class="eyebrow">2 · Design</div>
+    <h2>One shared module replaces nine variants</h2>
+    <ul>
+      <li><b>Shared module.</b> <code>swr_cache</code> and <code>get_or_refresh</code> for heavy routes, and <code>cache_it</code> for small lookups. Both run on one hardened Redis client: calls off the event loop, 0.5–2 s timeouts, a 30 s circuit breaker, fail-open, HMAC-signed values with no default key, and a payload size cap. It replaces fastapi-cache <code>@cache</code> and its unsigned pickle.</li>
+      <li><b>Never cache failures.</b> <code>None</code>, <code>data: None</code>, empty DataFrames, error envelopes and Excel exports are never stored. Routes can add their own <code>cacheable</code> check.</li>
+      <li><b>Data-load invalidation.</b> One pod at a time polls catalog <code>LAST_ALTERED</code> and moves the service's <code>data_changed_at</code> stamp forward. pbv's <code>swr_data_watch</code> and mbv's <code>market_data_cache</code> already do this. Refetches triggered by the stamp also go through the single-flight path, so one load doesn't set off a stampede.</li>
+      <li><b>Role changes.</b> User-to-role and allowed-business-area lookups are cached for a short time (proposed 5 minutes). A user's new access shows up within that window, with no cross-service signal needed.</li>
+      <li><b>Heavy-compute admission.</b> mbv's gate (a cross-pod lease, a pod memory check, and a 503 with <code>Retry-After</code>) becomes optional for the heaviest routes.</li>
+      <li><b>SCM services.</b> scm-common and scm-dpm get Redis (D5) and adopt the full shared module, the same as scm-pcp. Their in-process cache stays as a small first layer.</li>
+    </ul>
+
+    <h3>Settings (all go through <code>settings</code>, with per-route overrides)</h3>
+    <div class="table-wrap mid"><table>
+      <thead><tr><th>Setting</th><th>Proposed default</th><th>How to choose it</th></tr></thead>
+      <tbody>
+        <tr><td><code>SWR_SOFT_TTL</code> / <code>SWR_HARD_TTL</code></td><td>to agree (D2)</td><td>Soft is the freshness the business accepts. Hard is the oldest data allowed to reach a user.</td></tr>
+        <tr><td><code>SWR_LOCK_TTL</code></td><td>per route</td><td>1.5–2 × the route's p99 compute time, measured before rollout.</td></tr>
+        <tr><td><code>SWR_MAX_WAIT</code></td><td>25 s</td><td>Below the gateway timeout. On timeout: 503 with <code>Retry-After</code>, and the compute keeps running so the retry finds the cached value.</td></tr>
+        <tr><td><code>SWR_POLL_INTERVAL</code></td><td>0.5 s</td><td>The extra wait for a request whose compute is running on another pod.</td></tr>
+        <tr><td><code>SWR_TTL_JITTER</code></td><td>±10%</td><td>Spreads out expiry so entries created together don't all expire together.</td></tr>
+        <tr><td><code>SWR_MAX_PAYLOAD_MB</code></td><td>64</td><td>Larger results are returned but not stored, with a warning log.</td></tr>
+        <tr><td>Redis TTL on the entry</td><td>hard TTL</td><td>Data older than the hard TTL is never served, so nothing longer is kept (D1).</td></tr>
+        <tr><td>Role / allowed-BA cache</td><td>300 s</td><td>How long an access change can take to apply (D3).</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="decisions">
+    <div class="eyebrow">3 · Decisions for the team</div>
+    <h2>Record agree, disagree or needs discussion on each decision</h2>
+    <p>Decisions marked <span class="status proposed">Proposed</span> already have a direction and need your confirmation. Decisions marked <span class="status open">Open</span> need input, so please give your preference in the note.</p>
+    <div class="notice" id="review-status">Loading reviews…</div>
+
+    <article class="decision" data-id="d1">
+      <header><h3>D1 · Past the hard TTL, return an error, never stale data</h3><span class="status proposed">Proposed</span></header>
+      <p>If the entry is expired or missing and the compute fails or takes longer than <code>SWR_MAX_WAIT</code>, the request gets an error: 503 with <code>Retry-After</code> on a timeout, and the route's normal 500 on a failure. Users never see data older than the hard TTL. Within the stale band (between soft and hard), cached data is still served immediately while it refreshes. That band is the core of the design.</p>
+      <p class="why">Why: showing old book values or M2M as current causes more harm than an error users can retry.</p>
+    </article>
+
+    <article class="decision" data-id="d2">
+      <header><h3>D2 · Soft and hard TTL for each data domain</h3><span class="status open">Open</span></header>
+      <p>The first proposal (180 s / 1200 s for dashboards, 900 s / 2 h for EBIT) was rejected. Please put your proposed values in the note, citing the domain. The main question per domain: how old can data be before it misleads someone (hard), and how often should it refresh in the background (soft)?</p>
+      <div class="table-wrap mid ttl-grid"><table>
+        <thead><tr><th>Domain</th><th>Services</th><th>Soft TTL</th><th>Hard TTL</th><th>Source data loads</th></tr></thead>
+        <tbody>
+          <tr><td>Book values, exposure tables</td><td>pbv, bbv, currency</td><td>to agree</td><td>to agree</td><td>scheduled loads (watcher-detected)</td></tr>
+          <tr><td>M2M, P&amp;L view</td><td>mbv</td><td>to agree</td><td>to agree</td><td>ETL push + market data</td></tr>
+          <tr><td>EBIT attribution</td><td>risk-engine, pbv, bbv</td><td>to agree</td><td>to agree</td><td>once a day</td></tr>
+          <tr><td>Credit exposure, book summary</td><td>risk-engine</td><td>to agree</td><td>to agree</td><td>to confirm</td></tr>
+          <tr><td>FX consolidated</td><td>currency</td><td>to agree</td><td>to agree</td><td>to confirm</td></tr>
+          <tr><td>Reference and filter data</td><td>all</td><td>to agree</td><td>to agree</td><td>rarely</td></tr>
+          <tr><td>Marketplace widgets, market analysis</td><td>marketplace, market-analysis</td><td>to agree</td><td>to agree</td><td>intraday</td></tr>
+          <tr><td>Live prices</td><td>market-analysis, shared-service</td><td colspan="2">no SWR: short plain TTL + single-flight</td><td>continuous</td></tr>
+        </tbody>
+      </table></div>
+    </article>
+
+    <article class="decision" data-id="d3">
+      <header><h3>D3 · Role changes apply within 5 minutes through a short role cache</h3><span class="status proposed">Proposed</span></header>
+      <p>The user-to-role and allowed-business-area caches drop from 1 hour to 5 minutes in every service. A role assignment or removal in common-backend RLS applies everywhere within 5 minutes. No cross-service "access changed" signal is built, because that would only work for services that share a Redis instance.</p>
+      <p class="why">Trade-off: someone whose access was removed can still see the old role's data for up to 5 minutes.</p>
+    </article>
+
+    <article class="decision" data-id="d4">
+      <header><h3>D4 · Put the same module file in every repo, with a sameness check</h3><span class="status proposed">Proposed</span></header>
+      <p>Each repo gets an identical copy of the module under <code>app/shared/cache/</code>. The workspace <code>make audit</code> fails if any copy's hash differs from the reference copy in pbv, so the copies can't drift apart again. A fix lands in pbv first and is then copied to every repo.</p>
+      <p class="why">Why: no new dependency to publish or pin today. An internal package can replace the copies later without changing any call sites.</p>
+    </article>
+
+    <article class="decision" data-id="d5">
+      <header><h3>D5 · Add Redis for scm-common and scm-dpm</h3><span class="status proposed">Proposed</span></header>
+      <p>scm-common and scm-dpm currently cache inside each worker process. With 4 workers on each of 3 pods, that's 12 separate caches that each compute the same result, so two users can briefly see different results. With Redis, they share one cache and one compute per key, the same as every other service.</p>
+      <p>Needs: an infra request for the Redis connection settings in their Helm values (scm-common's code already supports Redis; scm-dpm needs the client added). They go on the cache instance from D6.</p>
+    </article>
+
+    <article class="decision" data-id="d6">
+      <header><h3>D6 · Add a replica, split cache from state, shrink payloads, and resize QA</h3><span class="status open">Open</span></header>
+      <p><b>What the two environments show</b> (ElastiCache CloudWatch, 3 Oct – 2 Nov 2026):</p>
+      <div class="table-wrap mid"><table>
+        <thead><tr><th>Measure</th><th>Production <code>ofi-da-prod-redis-app</code></th><th>QA <code>ofi-da-qa-redis-app</code></th></tr></thead>
+        <tbody>
+          <tr><td>Node</td><td>1 × cache.r7g.large (resized on 24 Oct), ~10.5 GB usable, no replica</td><td>1 × cache.t4g.small, ~1.1 GB usable, no replica</td></tr>
+          <tr><td>Memory, daily peak</td><td>7.5–9 GB (71–85%) since the resize; 100% on 12 days before it</td><td><b>100% every day</b>, 09:30–14:30 IST</td></tr>
+          <tr><td>Memory, average</td><td>~2.5 GB; overnight about 0.2 GB</td><td>0.4–0.7 GB</td></tr>
+          <tr><td>Evictions</td><td>None since 24 Oct; up to 10k a day before it</td><td><b>64k–145k per day</b></td></tr>
+          <tr><td>Keys</td><td>1,500–28,000 (average entry about 1–2 MB at peak)</td><td>1,200–17,000 (average about 100–270 KB)</td></tr>
+          <tr><td>Hit rate</td><td>85–90%</td><td>35–83%; 24–55% during working hours</td></tr>
+          <tr><td>Network throttling</td><td><b>2–4M packets a day</b> over the bandwidth allowance, even after the resize</td><td>49.8M packets in a week</td></tr>
+          <tr><td>Swap</td><td>None</td><td>Up to 171 MB</td></tr>
+          <tr><td>Eviction policy</td><td colspan="2"><code>volatile-lru</code> (default parameter group): only keys with a TTL are evicted, which includes every cache entry and the planned locks and data stamps</td></tr>
+          <tr><td>Security</td><td colspan="2">No AUTH token, no TLS in transit, no encryption at rest, in both environments</td></tr>
+        </tbody>
+      </table></div>
+      <p><b>What this tells us.</b> The 24 Oct resize fixed production memory for now: evictions stopped and the hit rate is healthy. Two problems remain. Short bursts of large payloads still exceed the node's network allowance every day, and a single node with no replica means a restart or failure empties the cache for every service at once. That is exactly the stampede this plan is meant to prevent. QA is a different story: it is much smaller than production, so QA performance tests mostly measure cache evictions and say little about production.</p>
+      <p><b>Do separate databases help?</b> No. Redis databases 0–15 share one memory limit, one eviction policy and one network link. Separate instances do help, because each gets its own memory and bandwidth.</p>
+      <p><b>Proposal:</b></p>
+      <ul>
+        <li><b>Production:</b> no further resize. Add one replica with automatic failover. Alert at 80% memory and on any eviction.</li>
+        <li><b>Add a separate small state instance</b> with <code>noeviction</code>, for locks, data stamps, bot state, streams, auth and Ingestion values, so cache pressure can never evict them.</li>
+        <li><b>Shrink payloads:</b> compression (zstd, typically 3–5× on pickled frames, which also removes most of the network throttling), a size cap on every write, role keys instead of per-user copies, entries expiring at the hard TTL, and no keys without an expiry. This keeps peak memory well below the limit as more routes are cached.</li>
+        <li><b>QA:</b> resize to match production (cache.r7g.large), so performance tests reflect production behaviour.</li>
+        <li><b>Turn on AUTH and TLS in transit</b>, plus encryption at rest, in every environment.</li>
+        <li><b>Service-name prefix on every key</b>, so memory can be measured per service.</li>
+      </ul>
+      <p class="why">Still needed: a per-prefix memory breakdown taken from inside the VPC (<code>redis-cli --memkeys</code> or a sampling script), to confirm which services hold the large entries. UAT has not been checked.</p>
+    </article>
+
+    <article class="decision" data-id="d7">
+      <header><h3>D7 · Ship the fix-first issues now, ahead of the redesign</h3><span class="status proposed">Proposed</span></header>
+      <p>The 11 issues in section 4 ship as small, separate PRs before Wave 1. The first two serve the wrong data to users today.</p>
+    </article>
+  </section>
+
+  <section id="fix-first">
+    <div class="eyebrow">4 · Fix first (Wave 0)</div>
+    <h2>Issues found during the inventory</h2>
+    <div class="table-wrap mid"><table>
+      <thead><tr><th>Severity</th><th>Repo</th><th>Issue</th></tr></thead>
+      <tbody>
+        <tr><td><span class="pill crit">Critical</span></td><td class="repo">risk-engine</td><td>The EBIT cache key leaves out <code>book</code>, <code>business_area</code> and <code>driver</code>, which the query filters on (<code>risk_engine_routes.py:941</code>). A filtered result is served as the all-areas result for 2 hours.</td></tr>
+        <tr><td><span class="pill crit">Critical</span></td><td class="repo">shared-service</td><td>The FTS run-cache key leaves out <code>product</code>, so COCOA and COFFEE results can be swapped.</td></tr>
+        <tr><td><span class="pill high">Security</span></td><td class="repo">currency, bbv, mbv, ps-ims, teams-bot, risk-engine</td><td><code>REDIS_CACHE_HMAC_KEY</code> has a hardcoded default (empty in risk-engine). Remove it, fail at startup when it's unset, and rotate the key.</td></tr>
+        <tr><td><span class="pill high">Security</span></td><td class="repo">risk-engine, currency, market-analysis, ps-ims, marketplace</td><td>fastapi-cache <code>PickleCoder</code> deserialises unsigned pickle from a Redis that other services share.</td></tr>
+        <tr><td><span class="pill high">Security</span></td><td class="repo">Redis (QA and prod)</td><td>The QA and production ElastiCache nodes have no AUTH token, no TLS in transit and no encryption at rest. Production is also a single node with no replica.</td></tr>
+        <tr><td><span class="pill high">High</span></td><td class="repo">mbv</td><td>Invalidation after an ETL push misses the M2M, P&amp;L-period and fastapi-cache entries, so pre-push data is served for up to 30–60 min.</td></tr>
+        <tr><td><span class="pill high">High</span></td><td class="repo">bbv</td><td><code>cache_it</code> re-raises Redis errors, so a Redis outage fails 75 cached functions and routes.</td></tr>
+        <tr><td><span class="pill med">Medium</span></td><td class="repo">bbv, marketplace, market-analysis, shared-service, mbv</td><td>Failure results are cached: empty DataFrames, <code>[]</code>, "Failed…" envelopes and "no role" responses, for up to 2 hours.</td></tr>
+        <tr><td><span class="pill med">Medium</span></td><td class="repo">pbv</td><td>On two routes the cooldown (900 s) is longer than the max age (300 s), so they never serve stale data.</td></tr>
+        <tr><td><span class="pill med">Medium</span></td><td class="repo">common-backend, shared-service</td><td>Both use the key prefix <code>infinity-backend-cache</code>, and shared-service deletes it on startup.</td></tr>
+        <tr><td><span class="pill med">Medium</span></td><td class="repo">common-backend</td><td>The degraded startup path skips <code>FastAPICache.init</code>, so its cached routes fail.</td></tr>
+      </tbody>
+    </table></div>
+    <p class="why" style="color:var(--muted);font-size:0.86rem">The risk-engine EBIT key was confirmed by reading the code. The other findings come from a code inventory and need a re-check before each fix.</p>
+  </section>
+
+  <section id="inventory">
+    <div class="eyebrow">5 · Inventory</div>
+    <h2>Caching in each repo today</h2>
+    <div class="table-wrap wide"><table>
+      <thead><tr><th>Repo</th><th>Redis</th><th>Mechanisms (approx. uses)</th><th>Stampede guard</th><th>Invalidation</th><th>Data scope</th><th>Wave</th></tr></thead>
+      <tbody>
+        <tr><td class="repo">pbv</td><td>yes</td><td>swr 27 (data-load stamp), cache_it 3, burst 1, per-request memo 24</td><td>per process</td><td>TTL, data-load stamp, burst clear on push</td><td>service role, BA in body</td><td>1</td></tr>
+        <tr><td class="repo">risk-engine</td><td>yes</td><td>swr 72, get_or_set_json 7, swr_json_response 6, fastapi-cache 2, cache_it 6, in-memory burst</td><td>per process</td><td>TTL, M2M prewarm every 20 min</td><td>service role, BA narrowed by grants</td><td>2</td></tr>
+        <tr><td class="repo">currency</td><td>yes</td><td>swr 14, POST cache 3, cache_it 3, burst 6 (wraps pbv calls)</td><td>per process</td><td>TTL only</td><td>service role, BA in body</td><td>2</td></tr>
+        <tr><td class="repo">bbv</td><td>yes</td><td>cache_it 75, swr 2, burst 1, watermark cache</td><td>per process</td><td>TTL, one watermark</td><td>service role, BA in body</td><td>2</td></tr>
+        <tr><td class="repo">mbv</td><td>yes</td><td>swr 3 (cross-pod lock), fastapi-cache 2, cache_it 1, burst 3, market_data_cache ~9</td><td><span class="pill ok">Redis lock</span> + heavy-compute gate</td><td>ETL deletes, LAST_ALTERED, prewarm</td><td>USE ROLE (role and email keys)</td><td>2</td></tr>
+        <tr><td class="repo">marketplace</td><td>yes</td><td>fastapi-cache 54, cache_it 26, insights SWR 2, role cache</td><td>Redis lock (insights only)</td><td>TTL, scheduled precompute</td><td>USE ROLE, keys use role</td><td>3</td></tr>
+        <tr><td class="repo">market-analysis</td><td>yes</td><td>fastapi-cache 26, swr 8 (with ETag), POST cache 5</td><td>per process</td><td>TTL only</td><td>global</td><td>3</td></tr>
+        <tr><td class="repo">shared-service</td><td>yes</td><td>fastapi-cache 7, FTS query cache 16, FTS run cache, swr 1</td><td>per process</td><td>price-series deletes, startup wipe</td><td>service role</td><td>3</td></tr>
+        <tr><td class="repo">common-backend</td><td>yes</td><td>fastapi-cache 3, token/JWKS/data-scope/RLS caches</td><td>per process</td><td>RLS generation counter, explicit deletes</td><td>gateway; proxy caches nothing</td><td>4</td></tr>
+        <tr><td class="repo">teams-bot</td><td>yes</td><td>cache_it 15, in-memory memo</td><td>per-process lock</td><td>TTL only</td><td>no Snowflake</td><td>4 (security fix only)</td></tr>
+        <tr><td class="repo">scm-pcp</td><td>yes</td><td>Redis POST cache 4, fastapi-cache 1, local cache 8</td><td>per worker (local only)</td><td>TTL only</td><td>role via use_rbac</td><td>5</td></tr>
+        <tr><td class="repo">scm-common</td><td>no (prod)</td><td>in-process TTL cache + single-flight, Snowflake result cache, Redis for output datasets</td><td>per worker</td><td>TTL; datasets keyed by update stamp</td><td>USE ROLE</td><td>5</td></tr>
+        <tr><td class="repo">scm-dpm</td><td>no</td><td>in-process TTL cache (BVO, historicals, customer analysis)</td><td>per worker</td><td>TTL only</td><td>USE ROLE / service role</td><td>5</td></tr>
+        <tr><td class="repo">ps-ims, scm-common-backend</td><td>—</td><td>legacy repos</td><td>per process</td><td>TTL</td><td>—</td><td>security fixes only</td></tr>
+        <tr><td class="repo">Ingestion, model-runner, models</td><td>—</td><td>no request caching</td><td>—</td><td>—</td><td>—</td><td>out of scope</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="rollout">
+    <div class="eyebrow">6 · Rollout</div>
+    <h2>Waves, one PR per repo</h2>
+    <div class="table-wrap mid"><table>
+      <thead><tr><th>Wave</th><th>Repos</th><th>Work</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>affected repos, Redis</td><td>The section 4 issues, each in its own small PR. QA and production Redis audited (D6). Still to do: a per-prefix memory breakdown, and UAT. An infra request for a production replica, the state instance, a QA resize, SCM Redis access, AUTH and TLS, and memory and eviction alerts.</td></tr>
+        <tr><td>1</td><td class="repo">pbv</td><td>Build the module and its tests, migrate pbv's 27 swr and 3 cache_it sites plus its burst cache, and load-test before and after. pbv is the reference.</td></tr>
+        <tr><td>2</td><td class="repo">risk-engine, currency, bbv, mbv</td><td>Migrate. Fold risk-engine's JSON SWR variants into the module. Move mbv's P&amp;L view from per-user to per-role keys with a lock. Connect currency to pbv's data stamp.</td></tr>
+        <tr><td>3</td><td class="repo">marketplace, market-analysis, shared-service</td><td>Replace fastapi-cache and the custom SWRs, and fix failure caching and key prefixes.</td></tr>
+        <tr><td>4</td><td class="repo">common-backend, teams-bot</td><td>Add the Redis circuit breaker and fix the init path. Shorten the role cache (D3).</td></tr>
+        <tr><td>5</td><td class="repo">scm-pcp, scm-common, scm-dpm</td><td>Full Redis SWR in all three (D5). The existing in-process caches stay as a small first layer.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Done means</h3>
+    <ul>
+      <li>With 25 and 50 identical concurrent requests: at most one Snowflake query per key per refresh window.</li>
+      <li>Warm p95 under 100 ms. Cold p95 about one compute time, not N times it.</li>
+      <li>No event-loop stall over 100 ms during a Redis outage drill.</li>
+      <li>Tests cover: concurrent misses produce one fetch, across processes too; a lost lock holder is taken over; a timeout returns 503; failures are never stored; roles don't share entries; a client-supplied role is ignored.</li>
+      <li>Metrics: fresh, stale, expired and miss counts, wait time, lock contention, refresh failures.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  const VOTE_LABEL = { agree: "Agree", disagree: "Disagree", discuss: "Needs discussion" };
+  const statusEl = document.getElementById("review-status");
+  const cards = Array.from(document.querySelectorAll(".decision"));
+  let db = null, user = null, myId = null, canWrite = true;
+  let reviews = new Map();          // userId -> body
+  let myDraft = { votes: {}, notes: {} };
+  let writing = Promise.resolve();
+
+  function setStatus(text) { statusEl.textContent = text; statusEl.hidden = !text; }
+
+  // Build the static review UI once per decision card.
+  cards.forEach(card => {
+    const id = card.dataset.id;
+    const box = document.createElement("div");
+    box.className = "review";
+    box.innerHTML =
+      '<div class="tally" data-role="tally">No reviews yet</div>' +
+      '<div class="mine" data-role="mine" hidden>' +
+        '<div class="choices" role="group" aria-label="Your view">' +
+          '<button type="button" data-v="agree" aria-pressed="false">Agree</button>' +
+          '<button type="button" data-v="disagree" aria-pressed="false">Disagree</button>' +
+          '<button type="button" data-v="discuss" aria-pressed="false">Needs discussion</button>' +
+        '</div>' +
+        '<label class="eyebrow" for="note-' + id + '" style="display:block;margin-top:10px">Your note (optional)</label>' +
+        '<textarea id="note-' + id + '" placeholder="Reasoning, proposed values, concerns"></textarea>' +
+        '<div class="row" style="margin-top:8px"><button type="button" class="save">Save my review</button><span class="saved" data-role="saved"></span></div>' +
+      '</div>' +
+      '<ul class="voters" data-role="voters"></ul>';
+    card.appendChild(box);
+
+    box.querySelectorAll(".choices button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        myDraft.votes[id] = btn.dataset.v;
+        paintChoices(card);
+      });
+    });
+    box.querySelector(".save").addEventListener("click", () => save(card));
+  });
+
+  function paintChoices(card) {
+    const id = card.dataset.id;
+    card.querySelectorAll(".choices button").forEach(b => {
+      b.setAttribute("aria-pressed", String(myDraft.votes[id] === b.dataset.v));
+    });
+  }
+
+  async function save(card) {
+    const id = card.dataset.id;
+    const savedEl = card.querySelector('[data-role="saved"]');
+    const btn = card.querySelector(".save");
+    if (!myDraft.votes[id]) { savedEl.textContent = "Choose Agree, Disagree or Needs discussion first."; return; }
+    myDraft.notes[id] = card.querySelector("textarea").value.trim().slice(0, 2000);
+    btn.disabled = true;
+    savedEl.textContent = "Saving…";
+    const body = { votes: { ...myDraft.votes }, notes: { ...myDraft.notes }, updatedAt: new Date().toISOString() };
+    writing = writing.then(async () => {
+      try {
+        await db.collection("reviews").doc(myId).set(body);
+        savedEl.textContent = "Saved";
+      } catch (e) {
+        if (e && e.code === "invalid_argument") {
+          canWrite = false;
+          setStatus("You have view-only access, so your review can't be saved. Ask the page owner for Contributor access.");
+          render();
+        } else if (e && e.code === "quota_exceeded") {
+          savedEl.textContent = "The review store is full. Tell the page owner.";
+        } else {
+          savedEl.textContent = "Couldn't save. Check your connection and try again.";
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function render() {
+    const ids = Array.from(reviews.keys());
+    const profiles = user && ids.length ? await user.profiles(ids) : {};
+    cards.forEach(card => {
+      const id = card.dataset.id;
+      const entries = ids
+        .map(uid => ({ uid, body: reviews.get(uid) }))
+        .filter(x => x.body && x.body.votes && x.body.votes[id]);
+      const counts = { agree: 0, disagree: 0, discuss: 0 };
+      entries.forEach(x => { if (counts[x.body.votes[id]] !== undefined) counts[x.body.votes[id]]++; });
+      card.querySelector('[data-role="tally"]').textContent = entries.length
+        ? counts.agree + " agree · " + counts.disagree + " disagree · " + counts.discuss + " need discussion"
+        : "No reviews yet";
+
+      const list = card.querySelector('[data-role="voters"]');
+      list.replaceChildren();
+      entries.forEach(({ uid, body }) => {
+        const p = profiles[uid] || {};
+        const li = document.createElement("li");
+        const img = document.createElement("img");
+        img.alt = ""; if (p.avatarUrl) img.src = p.avatarUrl;
+        const txt = document.createElement("div");
+        const who = document.createElement("span");
+        who.className = "who";
+        who.textContent = (p.isMe ? "You" : (p.name || "Someone")) + " · ";
+        const v = document.createElement("span");
+        const vote = body.votes[id];
+        v.className = "v-" + vote;
+        v.textContent = VOTE_LABEL[vote] || vote;
+        txt.append(who, v);
+        const noteText = body.notes && body.notes[id];
+        if (noteText) {
+          const note = document.createElement("div");
+          note.className = "note";
+          note.textContent = noteText;
+          txt.append(note);
+        }
+        li.append(img, txt);
+        list.append(li);
+      });
+
+      const mine = card.querySelector('[data-role="mine"]');
+      mine.hidden = !(db && myId && canWrite);
+    });
+  }
+
+  async function start() {
+    if (!window.claude || !window.claude.use) {
+      setStatus("Reviews aren't available in this view. Open the page on claude.ai to record your review.");
+      return;
+    }
+    [db, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
+    if (!db) { setStatus("Sign in to claude.ai to see and record reviews."); return; }
+    myId = user ? await user.id() : null;
+    if (user) {
+      const w = await user.can("data.write");
+      if (w === false) canWrite = false;
+    }
+    if (!myId) setStatus("You can read reviews, but recording one needs a signed-in account in the organization.");
+    else if (!canWrite) setStatus("You have view-only access. Ask the page owner for Contributor access to record a review.");
+    else setStatus("Loading reviews…");
+
+    let loaded = false;
+    const timer = setTimeout(() => {
+      if (!loaded) setStatus("Reviews can't be reached yet. They'll appear when the connection recovers.");
+    }, 10000);
+
+    db.collection("reviews").onSnapshot(snap => {
+      reviews = new Map(snap.docs.filter(d => d.exists).map(d => [d.id, d.data()]));
+      if (!snap.metadata.fromCache) {
+        loaded = true; clearTimeout(timer);
+        if (myId && canWrite) setStatus("");
+      }
+      const mineDoc = myId && reviews.get(myId);
+      if (mineDoc && !myDraft.loaded) {
+        myDraft = { votes: { ...(mineDoc.votes || {}) }, notes: { ...(mineDoc.notes || {}) }, loaded: true };
+        cards.forEach(card => {
+          const n = myDraft.notes[card.dataset.id];
+          if (n) card.querySelector("textarea").value = n;
+          paintChoices(card);
+        });
+      }
+      render();
+    }, err => {
+      loaded = true; clearTimeout(timer);
+      setStatus(err && err.code === "revoked"
+        ? "Reviews are no longer available in this view."
+        : "Reviews couldn't be loaded. Reload the page to try again.");
+    });
+  }
+
+  render();
+  start();
+})();
+</script>
+
+</body></html>
